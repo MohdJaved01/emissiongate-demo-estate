@@ -1,28 +1,21 @@
-# EmissionGate PR gate, step 2 of 2: publish (docs/GATE.md §5, THREAT_MODEL B5) — privileged.
-# Runs when step 1 (emissiongate-gate.yml) completes. A workflow_run workflow always runs the
-# definition on the default branch, so a pull request cannot change this file for its own run.
-# It never checks out or runs pull-request code. It reads step 1's evaluation.json as untrusted
-# data (size cap, strict schema, bound to the trusted head SHA below), re-derives the status with
-# the default branch's policy, looks up any acknowledgement, updates the one sticky comment and sets
-# the `EmissionGate / carbon` check run on the head commit. Make that check required.
+# EmissionGate, step 2 of 2: publish. Always runs the default branch's version of this file.
+# Holds the token, never sees the pull request's code. Make `EmissionGate / carbon` a required check.
 name: emissiongate-publish
 
 on:
-  # The two-workflow pattern (ADR-0015, GATE §6): this job never checks out or runs PR code, and
-  # reads step 1's artefact only as schema-validated, size-capped data bound to the head SHA.
   workflow_run: # zizmor: ignore[dangerous-triggers]
+    # The two-workflow pattern: nothing from the pull request is checked out or run here.
     workflows: [emissiongate-gate]
     types: [completed]
 
-permissions: {}                   # nothing by default
+permissions: {}
 
 concurrency:
   group: emissiongate-publish-${{ github.event.workflow_run.head_sha }}
-  cancel-in-progress: false       # publish every evaluation, in order
+  cancel-in-progress: false # publish every evaluation, in order
 
 jobs:
   publish:
-    # Only the evaluate workflow at its own path; a PR that edits it is refused in gate-publish.
     if: >-
       github.event.workflow_run.path == '.github/workflows/emissiongate-gate.yml' &&
       (github.event.workflow_run.event == 'pull_request' ||
@@ -30,74 +23,22 @@ jobs:
       github.event.workflow_run.conclusion != 'cancelled' &&
       github.event.workflow_run.conclusion != 'skipped'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
-      actions: read               # download step 1's artefact
-      checks: write               # the EmissionGate / carbon check run
-      pull-requests: write        # the sticky comment; read the pull request and its reviews
-      issues: read                # the eg/carbon-accepted label and who added it
-      contents: read              # the default branch's .emissiongate/ policy
+      actions: read # read step 1's artefact
+      checks: write # the check
+      pull-requests: write # the comment
+      issues: read # the acceptance label
+      contents: read # .emissiongate/policy.yaml
     steps:
-      - name: A directory for the artefact, outside any checkout
-        run: mkdir -p "$RUNNER_TEMP/evaluation"
-
-      - name: Check out the default branch (trusted policy only; never the pull request)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: trusted
-          fetch-depth: 1
           persist-credentials: false
-
-      - name: Check out EmissionGate
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: MohdJaved01/emissiongate@8206eb4858e1095564b2576fbff589f932b793c7 # emissiongate main, 23 Dec 2026
         with:
-          repository: MohdJaved01/emissiongate
-          ref: main
-          path: engine
-          persist-credentials: false
-
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-
-      - name: Install EmissionGate
-        # Exact, hash-checked versions from the engine's lock: this job holds the token (THREAT_MODEL B2.5)
-        run: |
-          pip install --require-hashes --only-binary :all: \
-            -r engine/requirements/runtime.txt -r engine/requirements/build.txt
-          pip install --no-deps --no-build-isolation -e engine
-
-      - name: Download step 1's evaluation (untrusted data)
-        continue-on-error: true   # a missing artefact fails the check closed in the next step
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          run-id: ${{ github.event.workflow_run.id }}
+          command: publish
+          path: trusted
+          data-origin: synthetic # as in emissiongate-gate.yml
           github-token: ${{ github.token }}
-          pattern: emissiongate-gate-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/evaluation
-
-      - name: Publish (comment and check run)
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          EG_RUNS_DIR: ${{ runner.temp }}/eg-publish   # step env, not $GITHUB_ENV (zizmor github-env)
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          EG_DATA_ORIGIN: synthetic   # as in emissiongate-gate.yml
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: >-
-          emissiongate gate-publish
-          --evaluation "$RUNNER_TEMP/evaluation"
-          --repo "$GITHUB_REPOSITORY"
-          --head-sha "$HEAD_SHA"
-          --base-branch "$DEFAULT_BRANCH"
-          --config-repo trusted
-
-      - name: Keep the publish ledger
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: emissiongate-publish-${{ github.event.workflow_run.id }}
-          path: ${{ runner.temp }}/eg-publish/
-          retention-days: 90
-          if-no-files-found: ignore

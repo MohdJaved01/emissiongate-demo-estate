@@ -1,0 +1,14 @@
+{
+ "cpu": null,
+ "gpu": null,
+ "hours": 840,
+ "interval_hours": 1,
+ "meta": {
+  "lifecycle": false
+ },
+ "requests": null,
+ "resource_id": "compliance-logs",
+ "running": null,
+ "start": "2026-08-27T00:00:00+00:00",
+ "synthetic": true
+}

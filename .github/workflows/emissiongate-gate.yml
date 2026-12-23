@@ -1,28 +1,16 @@
-# EmissionGate PR gate, step 1 of 2: evaluate (docs/GATE.md §5, ADR-0015) — unprivileged.
-# Deterministic, no LLM, and no token: this job plans the pull request's code, so it gets
-# `contents: read` and nothing else, and never sees GITHUB_TOKEN. It writes evaluation.json as an
-# artefact. Step 2 (emissiongate-publish.yml, a workflow_run workflow) reads that artefact as
-# untrusted data, looks up any acknowledgement, comments, and sets the `EmissionGate / carbon` check.
-# Works the same for fork pull requests. Make `EmissionGate / carbon` the required check, not this job.
-#
-# Trust layout (docs/THREAT_MODEL.md, B2): the pull request is checked out into estate/ and is the
-# only untrusted input. The engine, its provider mirror, telemetry, policy and outputs all live
-# outside estate/, and `--ci` refuses to run if any of them is configured inside it.
-# Planning runs in engine/scripts/sandbox.sh (ADR-0025): no network at all, as a dedicated user with
-# no groups, no sudo and no way to gain privileges, reading only what it is granted. Evaluate needs
-# no network once its inputs are in place, so egress is not restricted but removed.
-# Actions are pinned by full SHA (Dependabot proposes updates). Still to do before this is a
-# production reference (ENTERPRISE_READINESS E1/E2): pin the engine to a release.
-name: emissiongate-gate
+# EmissionGate, step 1 of 2: evaluate.
+# Plans the pull request's code in a container with no network and no token (ADR-0030).
+name: emissiongate-gate # emissiongate-publish.yml is triggered by this name
 
 on:
   pull_request:
+    # Labels too: adding or removing the acceptance label must run the gate again.
     types: [opened, synchronize, reopened, labeled, unlabeled]
-    paths: ["**/*.tf"]
-  pull_request_review:            # an acknowledgement is a review on the head commit (THREAT_MODEL B4)
+    paths: ["**/*.tf", "**/*.tf.json", "**/*.tofu", "**/*.tofu.json", "**/*.tfvars"]
+  pull_request_review:
     types: [submitted, dismissed]
 
-permissions: {}                   # nothing by default
+permissions: {}
 
 concurrency:
   group: emissiongate-gate-${{ github.event.pull_request.number }}
@@ -31,98 +19,25 @@ concurrency:
 jobs:
   evaluate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
-      contents: read              # nothing else: no token reaches the planning process
-    env:
-      EG_COUNTRY_ISO: USA
-      EG_DATA_ORIGIN: synthetic   # this estate is; use `customer` in a real repository, in both files
+      contents: read
     steps:
-      - name: Trusted paths, all outside the pull request's checkout
-        run: |
-          {
-            echo "EG_DATA_DIR=$RUNNER_TEMP/eg-data"
-            echo "EG_RUNS_DIR=$RUNNER_TEMP/eg-runs"
-            echo "EG_TOFU_PLUGIN_DIR=$GITHUB_WORKSPACE/engine/.tofu-providers"
-          } >> "$GITHUB_ENV"
-
-      - name: Check out the pull request (untrusted; base and head SHAs are needed)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: estate
           fetch-depth: 0
-          persist-credentials: false   # untrusted PR HCL must not find a token in .git/config
-
-      - name: Check out EmissionGate
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+          persist-credentials: false # the Action refuses a checkout that holds a token
+      # Utilisation and prices come from the default branch, never from the pull request.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MohdJaved01/emissiongate
-          ref: main
-          path: engine
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          sparse-checkout: telemetry
           persist-credentials: false
-
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: MohdJaved01/emissiongate@8206eb4858e1095564b2576fbff589f932b793c7 # emissiongate main, 23 Dec 2026
         with:
-          python-version: "3.12"
-
-      - uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
-        with:
-          tofu_wrapper: false
-
-      - name: Restore the vetted provider mirror
-        id: mirror
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: engine/.tofu-providers
-          key: tofu-providers-${{ runner.os }}-${{ hashFiles('engine/src/emissiongate/data/tofu/versions.tf') }}
-
-      - name: Mirror providers (cache miss only; the only networked tofu step, ADR-0014)
-        if: steps.mirror.outputs.cache-hit != 'true'
-        working-directory: engine/src/emissiongate/data/tofu
-        run: tofu providers mirror "$EG_TOFU_PLUGIN_DIR"
-
-      - name: Install EmissionGate, and bubblewrap for the sandbox
-        run: |
-          # exact, hash-checked versions from the engine's lock; nothing is built from source
-          pip install --require-hashes --only-binary :all: \
-            -r engine/requirements/runtime.txt -r engine/requirements/build.txt
-          pip install --no-deps --no-build-isolation -e engine
-          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap acl
-          # setup-opentofu puts tofu under the runner's temp directory, which the sandbox cannot see
-          sudo install -m 0755 "$(command -v tofu)" /usr/local/bin/tofu
-
-      - name: Synthetic telemetry for observed utilisation (outside the checkout)
-        run: emissiongate estate --telemetry-only --seed 42 --out "$EG_DATA_DIR"
-
-      - name: Sandbox isolation holds (no network, no privileges, runner files out of reach)
-        run: |
-          echo canary > "$HOME/eg-canary" && echo canary > "$RUNNER_TEMP/eg-canary"
-          engine/scripts/sandbox.sh --read engine --write "$RUNNER_TEMP/eg-check" -- \
-            python3 engine/scripts/check_sandbox.py --not-readable "$HOME/eg-canary" \
-            --not-readable "$RUNNER_TEMP/eg-canary" --not-writable engine
-
-      - name: Evaluate in the sandbox (plans base and head; no network, no token, never posts)
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: >-
-          engine/scripts/sandbox.sh
-          --read estate --read engine --read "$EG_DATA_DIR" --write "$EG_RUNS_DIR" --
-          emissiongate gate --ci --config-from-base
-          --estate-dir estate
-          --base "$BASE_SHA" --head "$HEAD_SHA"
-          --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY"
-
-      - name: Collect the outputs (plain files only; the sandbox user wrote them)
-        if: always()
-        run: engine/scripts/collect.sh "$EG_RUNS_DIR" "$RUNNER_TEMP/eg-upload"
-
-      - name: Keep the evaluation, prediction and ledger (read by step 2; calibration, GATE §7)
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: emissiongate-gate-${{ github.event.pull_request.number }}
-          path: ${{ runner.temp }}/eg-upload/
-          retention-days: 90
-          if-no-files-found: ignore
+          command: evaluate
+          path: estate
+          telemetry: trusted/telemetry
+          data-origin: synthetic

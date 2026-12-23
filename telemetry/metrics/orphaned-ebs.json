@@ -1,0 +1,15 @@
+{
+ "cpu": null,
+ "gpu": null,
+ "hours": 840,
+ "interval_hours": 1,
+ "meta": {
+  "attached": false,
+  "unattached_days": 60
+ },
+ "requests": null,
+ "resource_id": "orphaned-ebs",
+ "running": null,
+ "start": "2026-08-27T00:00:00+00:00",
+ "synthetic": true
+}
