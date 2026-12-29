@@ -13,8 +13,8 @@ resource "aws_autoscaling_group" "dev_api" {
   name               = "eg-dev-api"
   availability_zones = ["eu-west-2a", "eu-west-2b"]
   min_size           = 12
-  max_size           = 12
-  desired_capacity   = 12
+  max_size           = 13
+  desired_capacity   = 13
 
   launch_template {
     id      = aws_launch_template.dev_api.id
