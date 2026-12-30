@@ -13,8 +13,8 @@ resource "aws_autoscaling_group" "gpu_inference" {
   name               = "eg-gpu-inference"
   availability_zones = ["us-east-1a", "us-east-1b"]
   min_size           = 4
-  max_size           = 4
-  desired_capacity   = 4
+  max_size           = 5
+  desired_capacity   = 5
 
   launch_template {
     id      = aws_launch_template.gpu_inference.id
